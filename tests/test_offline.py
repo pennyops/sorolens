@@ -57,3 +57,34 @@ def test_post_sends_json(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", fake)
     assert sorolens._post("https://example.invalid/hook", {"event": "X", "n": 1})
     assert sent == [("https://example.invalid/hook", {"event": "X", "n": 1}, "application/json")]
+
+
+def test_events_state_resume(monkeypatch, tmp_path):
+    """--state: the cursor is saved after a page and used (no start_ledger) on the next run."""
+    calls = []
+
+    class Resp:
+        def __init__(self, cur):
+            self.events, self.cursor = [], cur
+
+    class FakeServer:
+        def __init__(self, rpc):
+            pass
+
+        def get_contract_spec(self, cid):
+            raise RuntimeError("no spec")
+
+        def get_latest_ledger(self):
+            return type("L", (), {"sequence": 5000})()
+
+        def get_events(self, **kw):
+            calls.append(kw)
+            return Resp("cur-%d" % len(calls))
+
+    monkeypatch.setattr(sorolens, "SorobanServer", FakeServer)
+    st = tmp_path / "cursor.txt"
+    sorolens.events("C1", "rpc", 100, False, state=str(st))
+    assert calls[0]["start_ledger"] == 4900 and st.read_text() == "cur-1"
+    sorolens.events("C1", "rpc", 100, False, state=str(st))
+    assert calls[1]["cursor"] == "cur-1" and "start_ledger" not in calls[1]
+    assert st.read_text() == "cur-2"
