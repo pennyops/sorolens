@@ -21,6 +21,8 @@ events, each line also gets a `named` object with labeled fields
 (e.g. `{"event": "FeedUpdated", "data_id": ..., "answer": ...}`).
 `--follow` keeps polling for new events; pipe to `jq`, or add `--webhook URL` to POST each
 decoded event as JSON (3 tries with backoff; failures go to stderr and the tail keeps running).
+Add `--state cursor.txt` to resume after a restart: the RPC cursor is saved (atomically) after
+each page, and the next run continues from it instead of re-reading `--back` ledgers.
 
 Add `--html` for a standalone HTML page (inline CSS, no external assets):
 `python sorolens.py docs <CONTRACT_ID> --html > contract.html`
@@ -64,11 +66,10 @@ recognises them and offers the read-only token interface:
 ## Roadmap
 
 
-- `pip install sorolens` packaging with a `sorolens` console entry point.
-- `events --webhook`: a resume cursor (start from the last delivered ledger after a restart).
+- Publish to PyPI (the package already installs locally with `pip install .` and gives a `sorolens` command).
 - Tests against pinned testnet fixtures, so spec decoding is checked in CI.
 
-Scope note: build window work (Dec 8-20) focuses on a webhook resume cursor, pinned-testnet integration tests and a hosted docs demo;
+Scope note: build window work (Dec 8-20) focuses on pinned-testnet integration tests and a hosted docs demo;
 everything listed under Commands already works today against testnet and mainnet.
 
 ## History
