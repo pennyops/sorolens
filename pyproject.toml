@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sorolens"
+version = "0.1.0"
+description = "Read any deployed Soroban contract from its contract ID: docs, decoded events, read-only calls, interface diffs."
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+dependencies = ["stellar-sdk==17.0.1"]
+
+[project.scripts]
+sorolens = "sorolens:main"
+
+[tool.setuptools]
+py-modules = ["sorolens"]
