@@ -3,6 +3,7 @@
 Usage: python sorolens.py docs <CONTRACT_ID> [--rpc URL]
 """
 import argparse
+import os
 import sys
 
 from stellar_sdk import SorobanServer, xdr
@@ -141,7 +142,7 @@ def _post(url, rec, tries=3):
     return False
 
 
-def events(cid, rpc, back, follow, interval=5.0, webhook=None):
+def events(cid, rpc, back, follow, interval=5.0, webhook=None, state=None):
     """Print contract events as JSON lines (topics/value decoded to native types)."""
     import json
     import time
@@ -198,6 +199,8 @@ def events(cid, rpc, back, follow, interval=5.0, webhook=None):
     start = max(1, s.get_latest_ledger().sequence - back)
     flt = [EventFilter(event_type=EventFilterType.CONTRACT, contract_ids=[cid])]
     cursor = None
+    if state and os.path.exists(state):
+        cursor = open(state).read().strip() or None  # resume where the last run stopped
     while True:
         if cursor:
             r = s.get_events(filters=flt, cursor=cursor, limit=100)
@@ -217,6 +220,10 @@ def events(cid, rpc, back, follow, interval=5.0, webhook=None):
             if webhook:
                 _post(webhook, rec)
         cursor = r.cursor or cursor
+        if state and cursor:
+            with open(state + ".tmp", "w") as f:
+                f.write(cursor)
+            os.replace(state + ".tmp", state)
         if len(r.events) == 100:
             continue  # more history pending: page on without sleeping
         if not follow:
@@ -392,6 +399,7 @@ def main(argv=None):
     e.add_argument("--back", type=int, default=2000, help="ledgers to look back")
     e.add_argument("--follow", action="store_true")
     e.add_argument("--webhook", default=None, help="POST each decoded event as JSON to URL")
+    e.add_argument("--state", default=None, help="cursor file: resume from it and update it after each page")
     c = sub.add_parser("call", help="read-only simulate (nothing is signed or submitted)")
     c.add_argument("contract_id")
     c.add_argument("function")
@@ -436,7 +444,7 @@ def main(argv=None):
     elif a.cmd == "diff":
         print(diff(a.contract_a, a.contract_b, a.rpc))
     elif a.cmd == "events":
-        events(a.contract_id, a.rpc, a.back, a.follow, webhook=a.webhook)
+        events(a.contract_id, a.rpc, a.back, a.follow, webhook=a.webhook, state=a.state)
 
 
 if __name__ == "__main__":
