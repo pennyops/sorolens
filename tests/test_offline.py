@@ -340,3 +340,15 @@ def test_discover_pages_and_sorts():
     assert rows[0]["kinds"] == {"tw_init": 1, "tw_release": 1}
     assert calls[1][1]["startLedger"] == 500
     assert sl.discover("rpc", back=500, limit=1, q=q)[0]["contract"] == "CA"
+
+
+def test_escrow_changes():
+    import sorolens as sl
+    b = lambda *st: {"contract": "C", "milestones": [{"n": i, "state": x} for i, x in enumerate(st)]}
+    assert sl.escrow_changes(None, b("open"))[0]["type"] == "escrow.baseline"
+    assert sl.escrow_changes(b("open", "open"), b("open", "open")) == []
+    ev = sl.escrow_changes(b("open", "approved"), b("approved", "DISPUTED"))
+    assert [(e["type"], e["milestone"]) for e in ev] == [("milestone.approved", 0), ("milestone.disputed", 1)]
+    ev = sl.escrow_changes(b("approved", "DISPUTED"), b("released", "resolved", "open"))
+    assert [e["type"] for e in ev] == ["milestone.released", "milestone.dispute_resolved", "milestone.added"]
+    assert [e["type"] for e in sl.escrow_changes(b("approved", "resolved"), b("released", "resolved"))][-1] == "escrow.completed"
