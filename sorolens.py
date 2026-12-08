@@ -395,6 +395,52 @@ def oracle(cid, rpc, passphrase, assets, max_age=600, now=None, min_ttl_days=Non
     return {"contract": cid, "decimals": dec, "max_age": max_age, "min_ttl_days": min_ttl_days, "prices": rows}
 
 
+TW_EVENTS = ("tw_init tw_fund tw_update tw_ms_change tw_ms_approve tw_release tw_dispute tw_ms_dispute "
+             "tw_disp_resolve tw_disp_resolv tw_withdraw tw_ttl_extend").split()
+
+
+def _rpc(rpc, method, params):
+    import json
+    import urllib.request
+    req = urllib.request.Request(rpc, data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
+                                 headers={"Content-Type": "application/json", "User-Agent": "sorolens"})
+    with urllib.request.urlopen(req, timeout=60) as f:
+        r = json.load(f)
+    if "error" in r:
+        raise RuntimeError(f"{method}: {r['error']}")
+    return r["result"]
+
+
+def discover(rpc, back=115000, limit=20, max_pages=60, q=None):
+    """Find Trustless Work escrows active in the last `back` ledgers (read-only, paged getEvents).
+    Returns [{"contract", "events", "last_ledger", "kinds"}] sorted by most recent activity."""
+    from stellar_sdk import scval
+    q = q or (lambda m, p: _rpc(rpc, m, p))
+    sym = lambda k: scval.to_symbol(k).to_xdr()
+    # RPC allows at most 5 topic filters per filter object, so split the event names across filters
+    filters = [{"type": "contract", "topics": [[sym(k), "**"] for k in TW_EVENTS[i:i + 5]]} for i in range(0, len(TW_EVENTS), 5)]
+    latest = q("getLatestLedger", {})["sequence"]
+    seen, cur = {}, None
+    for _ in range(max_pages):
+        p = {"filters": filters, "pagination": {"limit": 200}}
+        if cur:
+            p["pagination"]["cursor"] = cur
+        else:
+            p["startLedger"] = max(1, latest - back)
+        r = q("getEvents", p)
+        for e in r.get("events", []):
+            d = seen.setdefault(e["contractId"], {"contract": e["contractId"], "events": 0, "last_ledger": 0, "kinds": {}})
+            d["events"] += 1
+            d["last_ledger"] = max(d["last_ledger"], int(e["ledger"]))
+            k = _s(scval.to_native(xdr.SCVal.from_xdr(e["topic"][0]))) if e.get("topic") else "?"
+            d["kinds"][k] = d["kinds"].get(k, 0) + 1
+        nxt = r.get("cursor")
+        if not r.get("events") or not nxt or nxt == cur:
+            break
+        cur = nxt
+    return sorted(seen.values(), key=lambda d: (-d["last_ledger"], -d["events"]))[:limit]
+
+
 def _ms_state(f):
     if f.get("disputed"):
         return "resolved" if f.get("resolved") else "DISPUTED"
@@ -547,6 +593,11 @@ def _main(argv=None):
     o.add_argument("--rpc", default=None)
     o.add_argument("--passphrase", default=None)
     o.add_argument("--json", action="store_true")
+    dc = sub.add_parser("discover", help="list Trustless Work escrows with recent activity (read-only)")
+    dc.add_argument("--back", type=int, default=115000, help="ledgers to look back (~5 s each; RPC keeps ~7 days)")
+    dc.add_argument("--limit", type=int, default=20)
+    dc.add_argument("--rpc", default=None)
+    dc.add_argument("--json", action="store_true")
     es = sub.add_parser("escrow", help="Trustless Work escrow milestone board (read-only)")
     es.add_argument("contract_id")
     es.add_argument("--rpc", default=None)
@@ -554,13 +605,25 @@ def _main(argv=None):
     es.add_argument("--json", action="store_true")
     es.add_argument("--oracle", default=None, help="SEP-40 feed (e.g. Reflector) to value milestones in its base asset")
     es.add_argument("--oracle-network", choices=sorted(NETWORKS), default=None, help="network of the --oracle feed")
-    for p in (d, e, c, df, o, es):
+    for p in (d, e, c, df, o, es, dc):
         p.add_argument("--network", choices=sorted(NETWORKS), default="testnet")
     a = ap.parse_args(argv)
     rpc0, pp0 = NETWORKS[a.network]
     a.rpc = a.rpc or rpc0
     if a.cmd in ("call", "oracle", "escrow"):
         a.passphrase = a.passphrase or pp0
+    if a.cmd == "discover":
+        import json
+        rows = discover(a.rpc, a.back, a.limit)
+        if a.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            for x in rows:
+                ks = ", ".join(f"{k.replace('tw_', '')} {n}" for k, n in sorted(x["kinds"].items()))
+                print(f'{x["contract"]}  {x["events"]:3} events  last ledger {x["last_ledger"]}  ({ks})')
+            if not rows:
+                print("no Trustless Work escrow events in that window")
+        return 0
     if a.cmd == "escrow":
         import json
         r = escrow(a.contract_id, a.rpc, a.passphrase)
