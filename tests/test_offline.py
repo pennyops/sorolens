@@ -352,3 +352,17 @@ def test_escrow_changes():
     ev = sl.escrow_changes(b("approved", "DISPUTED"), b("released", "resolved", "open"))
     assert [e["type"] for e in ev] == ["milestone.released", "milestone.dispute_resolved", "milestone.added"]
     assert [e["type"] for e in sl.escrow_changes(b("approved", "resolved"), b("released", "resolved"))][-1] == "escrow.completed"
+
+
+def test_watch_state_and_exit(monkeypatch, tmp_path):
+    import json
+    import sorolens as sl
+    boards = [["open"], ["DISPUTED"]]
+    monkeypatch.setattr(sl, "escrow", lambda cid, rpc, pp: {"contract": cid, "milestones": [{"n": 0, "state": boards[0][0]}]})
+    out = []
+    f = str(tmp_path / "s.json")
+    assert sl.watch(["C"], "rpc", "pp", state=f, once=True, exit_on="disputed", emit=out.append) == 0
+    assert json.loads(out[0])["type"] == "escrow.baseline"
+    boards.pop(0)
+    assert sl.watch(["C"], "rpc", "pp", state=f, once=True, exit_on="disputed", emit=out.append) == 10
+    assert json.loads(out[1])["type"] == "milestone.disputed"
