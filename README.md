@@ -74,7 +74,7 @@ Example CI step (fail the job if the mainnet deploy drifts from the testnet buil
     - run: pip install git+https://github.com/pennyops/sorolens
     - run: sorolens diff "$TESTNET_ID" "$MAINNET_ID" --network-b mainnet --exit-code
 
-    python sorolens.py oracle <SEP-40 CONTRACT> ASSET... [--max-age 600] [--json] [--network N]
+    python sorolens.py oracle <SEP-40 CONTRACT> ASSET... [--max-age 600] [--min-ttl-days N] [--json] [--network N]
 
 Price-feed health check for any SEP-40 oracle (e.g. Reflector). Reads `decimals()` and
 `lastprice(asset)` for each asset (`BTC`, `XLM`, or raw Asset JSON like `{"Stellar":"C..."}`),
@@ -85,6 +85,14 @@ for apps that depend on the feed:
     python sorolens.py oracle CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN BTC XLM --network mainnet
     BTC              43571.376615  age 265s  ok
     XLM                  0.113803  age 265s  ok
+
+Reflector feeds also publish `expires(asset)`: the time the feed stops being retained. sorolens
+shows it as `expires in Nd`, and `--min-ttl-days N` marks a feed EXPIRING (exit 1) once that's fewer
+than N days away. A feed whose retention lapses fails quietly, so that's worth a weekly cron check:
+
+    python sorolens.py oracle CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN BTC XLM --network mainnet --min-ttl-days 60
+    BTC                  47212.318615  age 320s  expires in 50.1d  EXPIRING
+    XLM                      0.123064  age 320s  expires in 50.1d  EXPIRING
 
     python sorolens.py escrow <TRUSTLESS WORK ESCROW CONTRACT> [--json] [--network N]
 
@@ -117,7 +125,7 @@ recognises them and offers the read-only token interface:
 | `docs ID... --json` | `{contract_id: {"Section/name": "signature"}}` |
 | `diff A B --json` | `{"a", "b", "changes": [{"change": "added/removed/changed", "item", "a", "b"}]}` |
 | `call ID fn args...` | the decoded return value as JSON |
-| `oracle ID ASSET... --json` | `{"contract", "decimals", "max_age", "prices": [{"asset", "price", "timestamp", "age_s", "stale"}]}` |
+| `oracle ID ASSET... --json` | `{"contract", "decimals", "max_age", "min_ttl_days", "prices": [{"asset", "price", "timestamp", "age_s", "stale", "expires", "ttl_days", "expiring"}]}` |
 | `escrow ID --json` | `{"contract", "title", "engagement_id", "token", "symbol", "decimals", "milestones": [{"n", "amount", "state", "receiver", "description"}], "totals"}` |
 | `events ID` | one JSON object per line: `{"ledger", "tx", "topics", "value", "named"?}` (`named` = fields labelled from the contract's event spec, or SEP-41 for SACs); `--webhook URL` POSTs the same objects |
 
