@@ -59,6 +59,11 @@ def _sac_call(cid, rpc, fn, raw_args, passphrase):
     return _jsonable(scval.to_native(res))
 
 
+def _doc_lines(doc, pad="  "):
+    """Doc comment -> list-item continuation lines (every line indented, blanks dropped)."""
+    return [f"{pad}{l.strip()}" for l in _s(doc).splitlines() if l.strip()] if doc else []
+
+
 def docs(cid, rpc):
     from stellar_sdk.exceptions import SACHasNoWasmError
 
@@ -76,13 +81,14 @@ def docs(cid, rpc):
         args = ", ".join(f"{_s(i.name)}: {tname(i.type)}" for i in f.inputs)
         ret = ", ".join(tname(o) for o in f.outputs) or "()"
         out.append(f"- `{_s(f.name)}({args}) -> {ret}`")
-        if f.doc:
-            out.append(f"  {_s(f.doc)}")
+        out += _doc_lines(f.doc)
     if sp.structs:
         out += ["", f"## Structs ({len(sp.structs)})"]
         for st in sp.structs:
             fields = ", ".join(f"{_s(x.name)}: {tname(x.type)}" for x in st.fields)
             out.append(f"- `{_s(st.name)} {{ {fields} }}`")
+            out += _doc_lines(st.doc)
+            out += [f"  `{_s(x.name)}`: {l}" for x in st.fields for l in _doc_lines(x.doc, "")[:1]]
     if getattr(sp, "unions", None):
         out += ["", f"## Unions ({len(sp.unions)})"]
         for un in sp.unions:
@@ -94,16 +100,19 @@ def docs(cid, rpc):
                     tc = c.tuple_case
                     cases.append(f"{_s(tc.name)}(" + ", ".join(tname(t) for t in tc.type) + ")")
             out.append(f"- `enum {_s(un.name)} {{ {' | '.join(cases)} }}`")
+            out += _doc_lines(un.doc)
     if getattr(sp, "enums", None):
         out += ["", f"## Enums ({len(sp.enums)})"]
         for en in sp.enums:
             cs = ", ".join(f"{_s(c.name)} = {c.value.uint32 if hasattr(c.value, 'uint32') else c.value}" for c in en.cases)
             out.append(f"- `enum {_s(en.name)} {{ {cs} }}`")
+            out += _doc_lines(en.doc)
     if sp.error_enums:
         out += ["", "## Errors"]
         for en in sp.error_enums:
             for c in en.cases:
                 out.append(f"- `{_s(en.name)}::{_s(c.name)} = {c.value.uint32 if hasattr(c.value, 'uint32') else c.value}`")
+                out += _doc_lines(c.doc)
     if sp.events:
         out += ["", f"## Events ({len(sp.events)})"]
         for ev in sp.events:
@@ -140,6 +149,14 @@ def _post(url, rec, tries=3):
                 print(f"webhook failed: {ex}", file=sys.stderr)
             time.sleep(2 ** i)
     return False
+
+
+def _cursor_ledger(cursor):
+    """Ledger number encoded in a Soroban RPC events cursor (TOID: ledger << 32 | tx/op order), or None."""
+    try:
+        return int(str(cursor).split("-")[0]) >> 32
+    except (TypeError, ValueError):
+        return None
 
 
 def events(cid, rpc, back, follow, interval=5.0, webhook=None, state=None):
@@ -226,6 +243,11 @@ def events(cid, rpc, back, follow, interval=5.0, webhook=None, state=None):
             os.replace(state + ".tmp", state)
         if len(r.events) == 100:
             continue  # more history pending: page on without sleeping
+        # Public RPCs scan a bounded ledger range per request, so a short (even empty) page does not
+        # mean history is exhausted: keep paging until the cursor has caught up with the latest ledger.
+        cl, latest = _cursor_ledger(r.cursor), getattr(r, "latest_ledger", None)
+        if cl is not None and latest and cl < latest - 1:
+            continue
         if not follow:
             return
         time.sleep(interval)
@@ -299,15 +321,30 @@ def call(cid, rpc, fn, raw_args, passphrase):
                 if str(v).isdigit():
                     return scval.to_uint32(int(v))
                 raise SystemExit(f"{name}: expected one of {sorted(byname)} or a number, got {v!r}")
-            # union: "Case" or {"Case": [values...]}
-            case, vals = (v, []) if isinstance(v, str) else next(iter(v.items()))
+            # union: "Case", {"Case": value}, {"Case": [values...]} or ["Case", values...]
+            # (the list form is what `call`/`events` print, so output can be pasted back as input)
+            if isinstance(v, str):
+                case, vals = v, []
+            elif isinstance(v, dict) and len(v) == 1:
+                case, vals = next(iter(v.items()))
+            elif isinstance(v, list) and v and isinstance(v[0], str):
+                case, vals = v[0], v[1:]
+            else:
+                raise SystemExit(f'{name}: expected "Case", {{"Case": [values]}} or ["Case", values...], got {v!r}')
             for c in u.cases:
                 tv = c.tuple_case
                 cname = _s((tv or c.void_case).name)
                 if cname == case:
-                    items = [scval.to_symbol(cname)] + [cv(ty, x) for ty, x in zip(tv.type if tv else [], vals)]
+                    types = list(tv.type) if tv else []
+                    if not isinstance(vals, list):
+                        vals = [vals]  # single payload given without a list: {"Other": "BTC"}
+                    elif len(types) == 1 and len(vals) != 1 and (tname(types[0]).startswith(("Vec<", "Map<", "("))):
+                        vals = [vals]  # the one payload is itself a list: {"Case": [1, 2, 3]}
+                    if len(vals) != len(types):
+                        raise SystemExit(f"{name}::{case} takes {len(types)} value(s), got {len(vals)}")
+                    items = [scval.to_symbol(cname)] + [cv(ty, x) for ty, x in zip(types, vals)]
                     return scval.to_vec(items)
-            raise SystemExit(f"{name}: no case {case}")
+            raise SystemExit(f"{name}: no case {case!r}; cases: {[_s((c.tuple_case or c.void_case).name) for c in u.cases]}")
         raise SystemExit(f"type {tname(t)} not supported yet")
 
     if len(raw_args) != len(f.inputs):
@@ -325,10 +362,63 @@ def call(cid, rpc, fn, raw_args, passphrase):
     return _jsonable(scval.to_native(res))
 
 
+def oracle(cid, rpc, passphrase, assets, max_age=600, now=None):
+    """Read a SEP-40 price feed: decimals + lastprice per asset, with age and a STALE flag (read-only)."""
+    import time
+    now = int(now if now is not None else time.time())
+    dec = int(call(cid, rpc, "decimals", [], passphrase))
+    rows = []
+    for asset in assets:
+        arg = asset if asset.startswith("{") else '{"Other":"%s"}' % asset
+        r = call(cid, rpc, "lastprice", [arg], passphrase)
+        if not r:
+            rows.append({"asset": asset, "price": None, "timestamp": None, "age_s": None, "stale": True})
+            continue
+        ts = int(r["timestamp"])
+        rows.append({"asset": asset, "price": int(r["price"]) / 10 ** dec, "timestamp": ts,
+                     "age_s": now - ts, "stale": now - ts > max_age})
+    return {"contract": cid, "decimals": dec, "max_age": max_age, "prices": rows}
+
+
+def _ms_state(f):
+    if f.get("disputed"):
+        return "resolved" if f.get("resolved") else "DISPUTED"
+    if f.get("released"):
+        return "released"
+    return "approved" if f.get("approved") else "open"
+
+
+def escrow(cid, rpc, passphrase):
+    """Trustless Work escrow status board from get_escrow (read-only)."""
+    e = call(cid, rpc, "get_escrow", [], passphrase)
+    tok = (e.get("trustline") or {}).get("address")
+    dec = 7
+    sym = ""
+    if tok:
+        try:
+            dec = int(call(tok, rpc, "decimals", [], passphrase))
+            sym = str(call(tok, rpc, "symbol", [], passphrase))
+        except Exception:
+            pass
+    ms = []
+    for i, m in enumerate(e.get("milestones", [])):
+        amt = m.get("amount")
+        ms.append({"n": i, "amount": None if amt is None else int(amt) / 10 ** dec, "state": _ms_state(m.get("flags") or m),
+                   "receiver": m.get("receiver") or (e.get("roles") or {}).get("receiver"), "description": m.get("description", "")})
+    tot = {}
+    for m in ms:
+        if m["amount"] is not None:
+            tot[m["state"]] = tot.get(m["state"], 0) + m["amount"]
+    if e.get("amount") is not None:  # single-release escrow: one amount for the whole escrow
+        tot["escrow_amount"] = int(e["amount"]) / 10 ** dec
+    return {"contract": cid, "title": e.get("title"), "engagement_id": e.get("engagement_id"),
+            "token": tok, "symbol": sym, "decimals": dec, "milestones": ms, "totals": tot}
+
+
 def _items(md):
     """Map 'Section/name' -> spec line, from docs() Markdown."""
     import re
-    out, sec = {}, ""
+    out, sec = {}, "Functions"  # SAC docs list functions without a section header
     for ln in md.splitlines():
         if ln.startswith("## "):
             sec = ln[3:].split(" (")[0]
@@ -339,17 +429,33 @@ def _items(md):
     return out
 
 
-def diff(cid_a, cid_b, rpc):
-    """Compare two deployed contract interfaces (e.g. before/after an upgrade)."""
-    a, b = _items(docs(cid_a, rpc)), _items(docs(cid_b, rpc))
-    lines = [f"# Interface diff", f"A: `{cid_a}`", f"B: `{cid_b}`", ""]
+def diff_items(cid_a, cid_b, rpc, rpc_b=None):
+    """Structured interface diff: list of {change, item, a, b} dicts (empty if identical)."""
+    a, b = _items(docs(cid_a, rpc)), _items(docs(cid_b, rpc_b or rpc))
+    out = []
     for k in sorted(set(a) | set(b)):
         if k not in b:
-            lines.append(f"- removed  {k}: `{a[k]}`")
+            out.append({"change": "removed", "item": k, "a": a[k], "b": None})
         elif k not in a:
-            lines.append(f"+ added    {k}: `{b[k]}`")
+            out.append({"change": "added", "item": k, "a": None, "b": b[k]})
         elif a[k] != b[k]:
-            lines.append(f"~ changed  {k}: `{a[k]}` -> `{b[k]}`")
+            out.append({"change": "changed", "item": k, "a": a[k], "b": b[k]})
+    return out
+
+
+def diff(cid_a, cid_b, rpc, rpc_b=None):
+    """Compare two deployed contract interfaces (e.g. before/after an upgrade), as text.
+
+    rpc_b lets B live on another network (e.g. testnet build vs mainnet deploy)."""
+    lines = [f"# Interface diff", f"A: `{cid_a}`", f"B: `{cid_b}`", ""]
+    for c in diff_items(cid_a, cid_b, rpc, rpc_b):
+        k = c["item"]
+        if c["change"] == "removed":
+            lines.append(f"- removed  {k}: `{c['a']}`")
+        elif c["change"] == "added":
+            lines.append(f"+ added    {k}: `{c['b']}`")
+        else:
+            lines.append(f"~ changed  {k}: `{c['a']}` -> `{c['b']}`")
     if len(lines) == 4:
         lines.append("No interface differences.")
     return "\n".join(lines)
@@ -385,7 +491,7 @@ def md_to_html(md, title="sorolens"):
     return f"<!doctype html><html><head><meta charset=utf-8><title>{html.escape(title)}</title><style>{css}</style></head><body>" + "\n".join(body) + "</body></html>"
 
 
-def main(argv=None):
+def _main(argv=None):
     ap = argparse.ArgumentParser(prog="sorolens")
     sub = ap.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("docs")
@@ -393,6 +499,7 @@ def main(argv=None):
     d.add_argument("--out", default=None, help="write one page per contract + index into DIR")
     d.add_argument("--rpc", default=None)
     d.add_argument("--html", action="store_true", help="output a standalone HTML page")
+    d.add_argument("--json", action="store_true", help="print {contract_id: {Section/name: signature}} as JSON")
     e = sub.add_parser("events")
     e.add_argument("contract_id")
     e.add_argument("--rpc", default=None)
@@ -410,18 +517,78 @@ def main(argv=None):
     df.add_argument("contract_a")
     df.add_argument("contract_b")
     df.add_argument("--rpc", default=None)
-    for p in (d, e, c, df):
+    df.add_argument("--network-b", choices=sorted(NETWORKS), default=None,
+                    help="network of CONTRACT_B if different (e.g. testnet A vs mainnet B)")
+    df.add_argument("--rpc-b", default=None, help="RPC for CONTRACT_B (default: same as A)")
+    df.add_argument("--json", action="store_true", help="machine-readable JSON output")
+    df.add_argument("--exit-code", action="store_true",
+                    help="exit with status 1 when the interfaces differ (for CI upgrade checks)")
+    o = sub.add_parser("oracle", help="SEP-40 price feed health check (read-only)")
+    o.add_argument("contract_id")
+    o.add_argument("assets", nargs="+", help='symbols (BTC, ETH) or raw Asset JSON like {"Stellar":"C..."}')
+    o.add_argument("--max-age", type=int, default=600, help="seconds before a price counts as STALE (exit 1)")
+    o.add_argument("--rpc", default=None)
+    o.add_argument("--passphrase", default=None)
+    o.add_argument("--json", action="store_true")
+    es = sub.add_parser("escrow", help="Trustless Work escrow milestone board (read-only)")
+    es.add_argument("contract_id")
+    es.add_argument("--rpc", default=None)
+    es.add_argument("--passphrase", default=None)
+    es.add_argument("--json", action="store_true")
+    es.add_argument("--oracle", default=None, help="SEP-40 feed (e.g. Reflector) to value milestones in its base asset")
+    es.add_argument("--oracle-network", choices=sorted(NETWORKS), default=None, help="network of the --oracle feed")
+    for p in (d, e, c, df, o, es):
         p.add_argument("--network", choices=sorted(NETWORKS), default="testnet")
     a = ap.parse_args(argv)
     rpc0, pp0 = NETWORKS[a.network]
     a.rpc = a.rpc or rpc0
-    if a.cmd == "call":
+    if a.cmd in ("call", "oracle", "escrow"):
         a.passphrase = a.passphrase or pp0
+    if a.cmd == "escrow":
+        import json
+        r = escrow(a.contract_id, a.rpc, a.passphrase)
+        if a.oracle:
+            orpc, opp = NETWORKS[a.oracle_network] if a.oracle_network else (a.rpc, a.passphrase)
+            q = oracle(a.oracle, orpc, opp, [r["symbol"]], max_age=10 ** 9)["prices"][0]
+            r["unit_price"] = q["price"]
+            try:
+                b = call(a.oracle, orpc, "base", [], opp)
+                r["value_unit"] = str(b[-1] if isinstance(b, list) else b)
+            except Exception:
+                r["value_unit"] = "base"
+            for m in r["milestones"]:
+                m["value"] = None if q["price"] is None else m["amount"] * q["price"]
+        if a.json:
+            print(json.dumps(r, indent=2))
+            return 0
+        print(f'{r["title"]}  ({r["engagement_id"]})  token {r["symbol"] or r["token"]}')
+        for m in r["milestones"]:
+            val = f'  (~{m["value"]:,.2f} {r["value_unit"]})' if m.get("value") is not None else ""
+            amt = "-" if m["amount"] is None else f'{m["amount"]:,.2f}'
+            print(f'  #{m["n"]}  {amt:>14}{val}  {m["state"]:9}  {(m["receiver"] or "-")[:6]}..{(m["receiver"] or "")[-4:]}  {m["description"][:60]}')
+        print("  totals: " + ", ".join(f"{k} {v:,.2f}" for k, v in sorted(r["totals"].items())))
+        return 0
+    if a.cmd == "oracle":
+        import json
+        r = oracle(a.contract_id, a.rpc, a.passphrase, a.assets, a.max_age)
+        if a.json:
+            print(json.dumps(r, indent=2))
+        else:
+            for x in r["prices"]:
+                st = "STALE" if x["stale"] else "ok"
+                pr = "no price" if x["price"] is None else f'{x["price"]:.6f}'
+                age = "" if x["age_s"] is None else f'  age {x["age_s"]}s'
+                print(f'{x["asset"]:10} {pr:>22}{age}  {st}')
+        return 1 if any(x["stale"] for x in r["prices"]) else 0
     if a.cmd == "call":
         import json
         print(json.dumps(call(a.contract_id, a.rpc, a.function, a.args, a.passphrase)))
         return 0
     if a.cmd == "docs":
+        if a.json:
+            import json
+            print(json.dumps({cid: _items(docs(cid, a.rpc)) for cid in a.contract_id}, indent=2))
+            return 0
         if not a.out:
             for cid in a.contract_id:
                 md = docs(cid, a.rpc)
@@ -435,16 +602,39 @@ def main(argv=None):
             md = docs(cid, a.rpc)
             with open(os.path.join(a.out, f"{cid}.{ext}"), "w") as fh:
                 fh.write(md_to_html(md, cid) if a.html else md + "\n")
-            n = next((l for l in md.splitlines() if l.startswith("## Functions")), "")
-            index.append(f"- [{cid}]({cid}.{ext}) {n[3:]}")
+            n = next((l[3:] for l in md.splitlines() if l.startswith("## Functions")), "")
+            if not n and "(Stellar Asset Contract)" in md.splitlines()[0]:
+                n = "Stellar Asset Contract (SEP-41 token)"
+            index.append(f"- [{cid}]({cid}.{ext}) {n}")
         idx = "\n".join(index)
         with open(os.path.join(a.out, f"index.{ext}"), "w") as fh:
             fh.write(md_to_html(idx, "sorolens index") if a.html else idx + "\n")
         print(f"wrote {len(a.contract_id)} pages + index.{ext} to {a.out}")
     elif a.cmd == "diff":
-        print(diff(a.contract_a, a.contract_b, a.rpc))
+        rpc_b = a.rpc_b or (NETWORKS[a.network_b][0] if a.network_b else None)
+        if a.json:
+            import json
+            items = diff_items(a.contract_a, a.contract_b, a.rpc, rpc_b)
+            print(json.dumps({"a": a.contract_a, "b": a.contract_b, "changes": items}, indent=2))
+            return 1 if (a.exit_code and items) else 0
+        out = diff(a.contract_a, a.contract_b, a.rpc, rpc_b)
+        print(out)
+        if a.exit_code and not out.endswith("No interface differences."):
+            return 1
     elif a.cmd == "events":
         events(a.contract_id, a.rpc, a.back, a.follow, webhook=a.webhook, state=a.state)
+    return 0
+
+
+def main(argv=None):
+    from stellar_sdk.exceptions import ContractInstanceNotFoundError
+
+    try:
+        return _main(argv)
+    except ContractInstanceNotFoundError as ex:
+        print(f"sorolens: {ex} Check the contract ID and --network (default: testnet); "
+              "the instance entry may also be archived.", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
