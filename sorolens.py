@@ -465,7 +465,10 @@ def escrow(cid, rpc, passphrase):
     ms = []
     for i, m in enumerate(e.get("milestones", [])):
         amt = m.get("amount")
-        ms.append({"n": i, "amount": None if amt is None else int(amt) / 10 ** dec, "state": _ms_state(m.get("flags") or m),
+        f = dict(m.get("flags") or m)
+        if not m.get("flags") and isinstance(e.get("flags"), dict):  # single-release: dispute/release flags live on the escrow
+            f.update({k: v for k, v in e["flags"].items() if v})
+        ms.append({"n": i, "amount": None if amt is None else int(amt) / 10 ** dec, "state": _ms_state(f),
                    "receiver": m.get("receiver") or (e.get("roles") or {}).get("receiver"), "description": m.get("description", "")})
     tot = {}
     for m in ms:
