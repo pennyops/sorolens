@@ -1,5 +1,5 @@
 # Copy to .github/workflows/watch-escrow.yml in your own repo.
-# Every 15 minutes: poll one or more Trustless Work escrows with sorolens (read-only, no API key),
+# Every hour (cron "17 * * * *"; change as needed): poll one or more Trustless Work escrows with sorolens (read-only, no API key),
 # keep the last board in the Actions cache, and FAIL the run when a milestone is disputed.
 # A failed scheduled run makes GitHub email the repo owner, so this alerts with no extra service.
 # Set the repo variable ESCROWS (Settings > Secrets and variables > Actions > Variables) to space-separated
