@@ -362,22 +362,37 @@ def call(cid, rpc, fn, raw_args, passphrase):
     return _jsonable(scval.to_native(res))
 
 
-def oracle(cid, rpc, passphrase, assets, max_age=600, now=None):
-    """Read a SEP-40 price feed: decimals + lastprice per asset, with age and a STALE flag (read-only)."""
+def oracle(cid, rpc, passphrase, assets, max_age=600, now=None, min_ttl_days=None):
+    """Read a SEP-40 price feed: decimals + lastprice per asset, with age and a STALE flag (read-only).
+
+    Reflector feeds also expose expires(asset) (unix seconds): when the feed stops being retained.
+    That is reported as ttl_days; with min_ttl_days set, a feed closer to expiry is flagged EXPIRING."""
     import time
     now = int(now if now is not None else time.time())
     dec = int(call(cid, rpc, "decimals", [], passphrase))
     rows = []
+    has_expires = True
     for asset in assets:
         arg = asset if asset.startswith("{") else '{"Other":"%s"}' % asset
+        exp = None
+        if has_expires:
+            try:
+                e = call(cid, rpc, "expires", [arg], passphrase)
+                exp = int(e) if e is not None else None
+            except Exception:  # not every SEP-40 feed has expires(); stop asking after the first miss
+                has_expires = False
+        ttl = None if exp is None else round((exp - now) / 86400, 1)
+        expiring = bool(min_ttl_days is not None and ttl is not None and ttl < min_ttl_days)
         r = call(cid, rpc, "lastprice", [arg], passphrase)
         if not r:
-            rows.append({"asset": asset, "price": None, "timestamp": None, "age_s": None, "stale": True})
+            rows.append({"asset": asset, "price": None, "timestamp": None, "age_s": None, "stale": True,
+                         "expires": exp, "ttl_days": ttl, "expiring": expiring})
             continue
         ts = int(r["timestamp"])
         rows.append({"asset": asset, "price": int(r["price"]) / 10 ** dec, "timestamp": ts,
-                     "age_s": now - ts, "stale": now - ts > max_age})
-    return {"contract": cid, "decimals": dec, "max_age": max_age, "prices": rows}
+                     "age_s": now - ts, "stale": now - ts > max_age,
+                     "expires": exp, "ttl_days": ttl, "expiring": expiring})
+    return {"contract": cid, "decimals": dec, "max_age": max_age, "min_ttl_days": min_ttl_days, "prices": rows}
 
 
 def _ms_state(f):
@@ -527,6 +542,8 @@ def _main(argv=None):
     o.add_argument("contract_id")
     o.add_argument("assets", nargs="+", help='symbols (BTC, ETH) or raw Asset JSON like {"Stellar":"C..."}')
     o.add_argument("--max-age", type=int, default=600, help="seconds before a price counts as STALE (exit 1)")
+    o.add_argument("--min-ttl-days", type=float, default=None,
+                   help="flag feeds whose expires() is fewer than N days away as EXPIRING (exit 1)")
     o.add_argument("--rpc", default=None)
     o.add_argument("--passphrase", default=None)
     o.add_argument("--json", action="store_true")
@@ -570,16 +587,17 @@ def _main(argv=None):
         return 0
     if a.cmd == "oracle":
         import json
-        r = oracle(a.contract_id, a.rpc, a.passphrase, a.assets, a.max_age)
+        r = oracle(a.contract_id, a.rpc, a.passphrase, a.assets, a.max_age, min_ttl_days=a.min_ttl_days)
         if a.json:
             print(json.dumps(r, indent=2))
         else:
             for x in r["prices"]:
-                st = "STALE" if x["stale"] else "ok"
+                st = "STALE" if x["stale"] else ("EXPIRING" if x["expiring"] else "ok")
                 pr = "no price" if x["price"] is None else f'{x["price"]:.6f}'
                 age = "" if x["age_s"] is None else f'  age {x["age_s"]}s'
-                print(f'{x["asset"]:10} {pr:>22}{age}  {st}')
-        return 1 if any(x["stale"] for x in r["prices"]) else 0
+                ttl = "" if x["ttl_days"] is None else f'  expires in {x["ttl_days"]}d'
+                print(f'{x["asset"]:10} {pr:>22}{age}{ttl}  {st}')
+        return 1 if any(x["stale"] or x["expiring"] for x in r["prices"]) else 0
     if a.cmd == "call":
         import json
         print(json.dumps(call(a.contract_id, a.rpc, a.function, a.args, a.passphrase)))
