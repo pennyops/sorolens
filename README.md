@@ -12,6 +12,8 @@ or from a clone:
 
 ## 60-second tour (real mainnet output, Dec 8 2026)
 
+![sorolens discover, escrow and oracle on Stellar mainnet](docs/tour.svg)
+
 Find escrows with recent activity, open one, and check the price feed you'd value it with:
 
     $ sorolens discover --network mainnet --limit 2
