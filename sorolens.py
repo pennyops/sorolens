@@ -635,6 +635,10 @@ def main(argv=None):
         print(f"sorolens: {ex} Check the contract ID and --network (default: testnet); "
               "the instance entry may also be archived.", file=sys.stderr)
         return 2
+    except ValueError as ex:
+        # e.g. a mistyped contract ID: one line on stderr instead of a traceback
+        print(f"sorolens: error: {ex}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
