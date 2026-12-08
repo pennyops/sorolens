@@ -342,6 +342,23 @@ def test_discover_pages_and_sorts():
     assert sl.discover("rpc", back=500, limit=1, q=q)[0]["contract"] == "CA"
 
 
+def test_discover_keeps_paging_past_empty_page():
+    # testnet RPC returns empty pages that still carry an advancing cursor; discovery must not stop there
+    import sorolens as sl
+    from stellar_sdk import scval
+    t = lambda k: [scval.to_symbol(k).to_xdr()]
+    pages = {None: {"events": [], "cursor": "c1"},
+             "c1": {"events": [], "cursor": "c2"},
+             "c2": {"events": [{"contractId": "CA", "ledger": 900, "topic": t("tw_init")}], "cursor": "c3"},
+             "c3": {"events": [], "cursor": "c3"}}
+
+    def q(m, p):
+        if m == "getLatestLedger":
+            return {"sequence": 1000}
+        return pages[p["pagination"].get("cursor")]
+    assert [r["contract"] for r in sl.discover("rpc", back=500, q=q)] == ["CA"]
+
+
 def test_escrow_changes():
     import sorolens as sl
     b = lambda *st: {"contract": "C", "milestones": [{"n": i, "state": x} for i, x in enumerate(st)]}
