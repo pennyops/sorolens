@@ -1,0 +1,37 @@
+# Copy to .github/workflows/watch-escrow.yml in your own repo.
+# Every 15 minutes: poll one or more Trustless Work escrows with sorolens (read-only, no API key),
+# keep the last board in the Actions cache, and FAIL the run when a milestone is disputed.
+# A failed scheduled run makes GitHub email the repo owner, so this alerts with no extra service.
+# Set the repo variable ESCROWS (Settings > Secrets and variables > Actions > Variables) to space-separated
+# escrow contract IDs. The first run only records a baseline (a dispute that already exists doesn't fire);
+# later runs report what changed since the previous run. Optional: secret SOROLENS_WEBHOOK to also POST every change event as JSON.
+name: watch-escrow
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install git+https://github.com/pennyops/sorolens
+      # Caches are immutable: restore the newest one, save a new one per run.
+      - uses: actions/cache/restore@v4
+        with:
+          path: escrow-state.json
+          key: escrow-state-${{ github.run_id }}
+          restore-keys: escrow-state-
+      - name: Poll escrows (exit 10 = a milestone was disputed)
+        env:
+          WEBHOOK: ${{ secrets.SOROLENS_WEBHOOK }}
+        run: |
+          sorolens watch ${{ vars.ESCROWS }} --network mainnet --once \
+            --state escrow-state.json --exit-on disputed ${WEBHOOK:+--webhook "$WEBHOOK"}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: escrow-state.json
+          key: escrow-state-${{ github.run_id }}
