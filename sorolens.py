@@ -435,7 +435,8 @@ def discover(rpc, back=115000, limit=20, max_pages=60, q=None):
             k = _s(scval.to_native(xdr.SCVal.from_xdr(e["topic"][0]))) if e.get("topic") else "?"
             d["kinds"][k] = d["kinds"].get(k, 0) + 1
         nxt = r.get("cursor")
-        if not r.get("events") or not nxt or nxt == cur:
+        # an empty page can still carry a cursor (the RPC scans a bounded ledger range per call), so keep paging
+        if not nxt or nxt == cur:
             break
         cur = nxt
     return sorted(seen.values(), key=lambda d: (-d["last_ledger"], -d["events"]))[:limit]
