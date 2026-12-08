@@ -476,6 +476,30 @@ def escrow(cid, rpc, passphrase):
             "token": tok, "symbol": sym, "decimals": dec, "milestones": ms, "totals": tot}
 
 
+def escrow_changes(old, new):
+    """Diff two escrow() boards -> list of change events (used by escrow watch). old=None -> baseline."""
+    cid = new["contract"]
+    if old is None:
+        return [{"type": "escrow.baseline", "escrow": cid, "milestone": None, "from": None, "to": None}]
+    ev = []
+    om = {m["n"]: m for m in old["milestones"]}
+    nm = {m["n"]: m for m in new["milestones"]}
+    for n in sorted(set(om) | set(nm)):
+        a, b = om.get(n), nm.get(n)
+        if a is None:
+            ev.append({"type": "milestone.added", "escrow": cid, "milestone": n, "from": None, "to": b["state"]})
+        elif b is None:
+            ev.append({"type": "milestone.removed", "escrow": cid, "milestone": n, "from": a["state"], "to": None})
+        elif a["state"] != b["state"]:
+            kind = {"approved": "approved", "released": "released", "DISPUTED": "disputed",
+                    "resolved": "dispute_resolved"}.get(b["state"], "status_changed")
+            ev.append({"type": "milestone." + kind, "escrow": cid, "milestone": n, "from": a["state"], "to": b["state"]})
+    done = lambda bd: bool(bd["milestones"]) and all(m["state"] in ("released", "resolved") for m in bd["milestones"])
+    if done(new) and not done(old):
+        ev.append({"type": "escrow.completed", "escrow": cid, "milestone": None, "from": None, "to": None})
+    return ev
+
+
 def _items(md):
     """Map 'Section/name' -> spec line, from docs() Markdown."""
     import re
