@@ -290,3 +290,29 @@ def test_invalid_contract_id_is_one_line_error(capsys):
     assert rc == 2
     assert err.startswith("sorolens: error: ") and "CBADID" in err
     assert "Traceback" not in err
+
+
+def test_oracle_expires_ttl(monkeypatch):
+    import sorolens as sl
+    day = 86400
+    fake = {"decimals": 14, "lastprice": {"price": "100000000000000", "timestamp": 1000}, "expires": 1000 + 10 * day}
+    monkeypatch.setattr(sl, "call", lambda cid, rpc, fn, args, pp: fake[fn])
+    r = sl.oracle("C", "rpc", "pp", ["BTC"], now=1000)
+    x = r["prices"][0]
+    assert x["expires"] == 1000 + 10 * day and x["ttl_days"] == 10.0 and x["expiring"] is False
+    assert sl.oracle("C", "rpc", "pp", ["BTC"], now=1000, min_ttl_days=30)["prices"][0]["expiring"] is True
+
+
+def test_oracle_without_expires(monkeypatch):
+    import sorolens as sl
+    seen = []
+
+    def fake(cid, rpc, fn, args, pp):
+        seen.append(fn)
+        if fn == "expires":
+            raise RuntimeError("no such function")
+        return {"decimals": 7, "lastprice": {"price": "10000000", "timestamp": 50}}[fn]
+    monkeypatch.setattr(sl, "call", fake)
+    r = sl.oracle("C", "rpc", "pp", ["A", "B"], now=60, min_ttl_days=5)
+    assert all(x["expires"] is None and x["expiring"] is False for x in r["prices"])
+    assert seen.count("expires") == 1
