@@ -316,3 +316,27 @@ def test_oracle_without_expires(monkeypatch):
     r = sl.oracle("C", "rpc", "pp", ["A", "B"], now=60, min_ttl_days=5)
     assert all(x["expires"] is None and x["expiring"] is False for x in r["prices"])
     assert seen.count("expires") == 1
+
+
+def test_discover_pages_and_sorts():
+    import sorolens as sl
+    from stellar_sdk import scval
+    t = lambda k: [scval.to_symbol(k).to_xdr()]
+    pages = {None: {"events": [{"contractId": "CA", "ledger": 100, "topic": t("tw_init")},
+                               {"contractId": "CB", "ledger": 105, "topic": t("tw_fund")}], "cursor": "c1"},
+             "c1": {"events": [{"contractId": "CA", "ledger": 120, "topic": t("tw_release")}], "cursor": "c2"},
+             "c2": {"events": [], "cursor": "c2"}}
+    calls = []
+
+    def q(m, p):
+        calls.append((m, p))
+        if m == "getLatestLedger":
+            return {"sequence": 1000}
+        assert all(len(f["topics"]) <= 5 for f in p["filters"])
+        return pages[p["pagination"].get("cursor")]
+    rows = sl.discover("rpc", back=500, limit=10, q=q)
+    assert [r["contract"] for r in rows] == ["CA", "CB"]
+    assert rows[0]["events"] == 2 and rows[0]["last_ledger"] == 120
+    assert rows[0]["kinds"] == {"tw_init": 1, "tw_release": 1}
+    assert calls[1][1]["startLedger"] == 500
+    assert sl.discover("rpc", back=500, limit=1, q=q)[0]["contract"] == "CA"
