@@ -500,6 +500,33 @@ def escrow_changes(old, new):
     return ev
 
 
+def watch(cids, rpc, passphrase, state=None, once=False, interval=30.0, webhook=None, exit_on=None, emit=print):
+    """Poll escrow boards, emit change events as JSON lines (and to a webhook). Returns 10 when an event
+    matching exit_on ('any' or a type suffix like 'disputed') was seen, else 0."""
+    import json, time
+    st = {}
+    if state and os.path.exists(state):
+        st = json.load(open(state)).get("escrows", {})
+    hit = False
+    while True:
+        for cid in cids:
+            new = escrow(cid, rpc, passphrase)
+            for ev in escrow_changes(st.get(cid), new):
+                emit(json.dumps(ev))
+                if webhook:
+                    _post(webhook, ev)
+                if exit_on and ev["type"] != "escrow.baseline" and (exit_on == "any" or ev["type"].endswith(exit_on)):
+                    hit = True
+            st[cid] = new
+        if state:
+            tmp = state + ".tmp"
+            json.dump({"version": 1, "escrows": st}, open(tmp, "w"))
+            os.replace(tmp, state)
+        if once or hit:
+            return 10 if hit else 0
+        time.sleep(interval)
+
+
 def _items(md):
     """Map 'Section/name' -> spec line, from docs() Markdown."""
     import re
@@ -617,6 +644,15 @@ def _main(argv=None):
     o.add_argument("--rpc", default=None)
     o.add_argument("--passphrase", default=None)
     o.add_argument("--json", action="store_true")
+    w = sub.add_parser("watch", help="poll Trustless Work escrows and emit JSON change events (read-only)")
+    w.add_argument("contract_id", nargs="+")
+    w.add_argument("--state", default=None, help="JSON state file: changes are diffed against it across runs")
+    w.add_argument("--once", action="store_true", help="one poll, then exit (cron/CI)")
+    w.add_argument("--interval", type=float, default=30.0)
+    w.add_argument("--webhook", default=None, help="POST each change event as JSON to URL")
+    w.add_argument("--exit-on", default=None, help="exit 10 on a change of this kind (any, approved, released, disputed, ...)")
+    w.add_argument("--rpc", default=None)
+    w.add_argument("--passphrase", default=None)
     dc = sub.add_parser("discover", help="list Trustless Work escrows with recent activity (read-only)")
     dc.add_argument("--back", type=int, default=115000, help="ledgers to look back (~5 s each; RPC keeps ~7 days)")
     dc.add_argument("--limit", type=int, default=20)
@@ -629,13 +665,15 @@ def _main(argv=None):
     es.add_argument("--json", action="store_true")
     es.add_argument("--oracle", default=None, help="SEP-40 feed (e.g. Reflector) to value milestones in its base asset")
     es.add_argument("--oracle-network", choices=sorted(NETWORKS), default=None, help="network of the --oracle feed")
-    for p in (d, e, c, df, o, es, dc):
+    for p in (d, e, c, df, o, es, dc, w):
         p.add_argument("--network", choices=sorted(NETWORKS), default="testnet")
     a = ap.parse_args(argv)
     rpc0, pp0 = NETWORKS[a.network]
     a.rpc = a.rpc or rpc0
-    if a.cmd in ("call", "oracle", "escrow"):
+    if a.cmd in ("call", "oracle", "escrow", "watch"):
         a.passphrase = a.passphrase or pp0
+    if a.cmd == "watch":
+        return watch(a.contract_id, a.rpc, a.passphrase, a.state, a.once, a.interval, a.webhook, a.exit_on)
     if a.cmd == "discover":
         import json
         rows = discover(a.rpc, a.back, a.limit)
