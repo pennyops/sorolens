@@ -124,6 +124,10 @@ cron or CI can alert on it:
 
     sorolens watch CCY4B3Y7G3ED3FZDVTNBEIKG74NI4STDCSVMFKKM3ZH3ARIIPWNZQT4I --network mainnet --once --state esc.json --exit-on disputed || notify
 
+For alerts without a server, [examples/watch-escrow.yml](examples/watch-escrow.yml) is a GitHub Actions
+workflow that runs `watch --once` every 15 minutes, keeps the state file in the Actions cache, and fails
+the run (so GitHub emails you) when a milestone is disputed. Set a repo variable `ESCROWS` to your escrow IDs.
+
     python sorolens.py discover [--back LEDGERS] [--limit N] [--json] [--network N]
 
 Lists Trustless Work escrows that emitted events in the last `--back` ledgers (default 115,000, about
