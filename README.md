@@ -4,14 +4,19 @@ Read any deployed Soroban contract from its contract ID alone: no Rust toolchain
 
 ## Install
 
-    python -m venv .venv && .venv/bin/pip install .   # adds the sorolens command
+    pip install git+https://github.com/pennyops/sorolens   # adds the sorolens command
+
+or from a clone:
+
+    python -m venv .venv && .venv/bin/pip install .
 
 ## Commands
 
     python sorolens.py docs <CONTRACT_ID> [--rpc URL]
 
 Markdown interface docs built from the contract's on-chain spec: functions with typed
-arguments and return types, doc comments, structs, error codes and events.
+arguments and return types, structs, unions, enums, error codes and events. Doc comments
+from the Rust source are kept, including struct field docs and error-case docs.
 
     python sorolens.py events <CONTRACT_ID> [--back N] [--follow] [--rpc URL]
 
@@ -27,6 +32,8 @@ each page, and the next run continues from it instead of re-reading `--back` led
 Add `--html` for a standalone HTML page (inline CSS, no external assets):
 `python sorolens.py docs <CONTRACT_ID> --html > contract.html`
 
+`--json` prints `{contract_id: {"Section/name": "signature"}}` instead, for scripts and other tools.
+
 Several IDs at once: `python sorolens.py docs C1... C2... --out site/ [--html]` writes one page per
 contract plus an index page.
 
@@ -40,8 +47,11 @@ printed as JSON. Example: `call C... list 0 1`.
 
 Complex types are passed as JSON and converted recursively from the spec:
 Vec/tuple -> JSON array, Map -> object, Option -> `null` or the value, BytesN -> hex string,
-struct -> object with field names, enum -> case name or number, union -> `"Case"` or
-`{"Case": [values]}`. Examples:
+struct -> object with field names, enum -> case name or number, union -> `"Case"`,
+`{"Case": [values]}`, `{"Case": value}` or `["Case", values...]` (the form `call` itself prints, so output
+can be pasted back in). Wrong value counts give a clear error. Examples:
+
+    call CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN lastprice '{"Other":"BTC"}' --network mainnet   # Reflector oracle
 
     call C... is_frozen '["<64 hex chars>"]'
     call C... find_round <64 hex> 1700000000 AtOrBefore
@@ -49,10 +59,47 @@ struct -> object with field names, enum -> case name or number, union -> `"Case"
     call CBDDBO5YU3MERDJ7LFA5RIXFORW5HI3NKMK67TG5TPO5QT64M5GUWGWU get_reporters RealTestnet
     ["GBN2RF...", "GBWXKN..."]
 
-    python sorolens.py diff <CONTRACT_A> <CONTRACT_B> [--network N]
+    python sorolens.py diff <CONTRACT_A> <CONTRACT_B> [--network N] [--network-b N | --rpc-b URL] [--json] [--exit-code]
 
 Compare two deployed interfaces (e.g. the old and new contract after an upgrade). Lines are
 `+ added`, `- removed` or `~ changed` per function, struct, union, enum, error code and event.
+With `--exit-code` the command exits 1 when the interfaces differ (like `git diff --exit-code`),
+so a CI job can fail when an upgrade changes the public interface unexpectedly.
+`--network-b` / `--rpc-b` put CONTRACT_B on another network, e.g. check that the mainnet deploy
+matches the testnet build: `diff <TESTNET_ID> <MAINNET_ID> --network-b mainnet --exit-code`.
+`--json` prints `{"a", "b", "changes": [{"change", "item", "a", "b"}]}` for scripts.
+
+Example CI step (fail the job if the mainnet deploy drifts from the testnet build):
+
+    - run: pip install git+https://github.com/pennyops/sorolens
+    - run: sorolens diff "$TESTNET_ID" "$MAINNET_ID" --network-b mainnet --exit-code
+
+    python sorolens.py oracle <SEP-40 CONTRACT> ASSET... [--max-age 600] [--json] [--network N]
+
+Price-feed health check for any SEP-40 oracle (e.g. Reflector). Reads `decimals()` and
+`lastprice(asset)` for each asset (`BTC`, `XLM`, or raw Asset JSON like `{"Stellar":"C..."}`),
+prints the human price (price / 10^decimals) and its age, and marks it STALE when older than
+`--max-age` seconds. Exits 1 if any price is stale or missing, so it works as a cron/CI monitor
+for apps that depend on the feed:
+
+    python sorolens.py oracle CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN BTC XLM --network mainnet
+    BTC              43571.376615  age 265s  ok
+    XLM                  0.113803  age 265s  ok
+
+    python sorolens.py escrow <TRUSTLESS WORK ESCROW CONTRACT> [--json] [--network N]
+
+Terminal status board for a Trustless Work escrow (`get_escrow`); for a web view use Trustless Work's own
+[Escrow Viewer](https://github.com/Trustless-Work/trustlesswork-viewer). sorolens adds `--json` for scripts and CI: one line per milestone with
+amount (token decimals and symbol read from the escrow's trustline token), state
+(open / approved / released / DISPUTED / resolved), receiver and description, plus totals by state. Add `--oracle <SEP-40 feed> [--oracle-network mainnet]` to value each milestone in the feed's base
+asset, e.g. USD via Reflector (Trustless Work + Reflector together):
+
+    python sorolens.py escrow CADMJSOMBSHUW2LMETBUOVH2CSVY3EDISY4V7UMH7TDU2LE5XRCEULAG
+    Nirium Decision Layer — Testnet Proof  (nirium-decision-layer-proof-2026-10-10)  token USDC
+      #0            1.00  released   GC7FWE..TJ5Y  ALLOW case — evidence hash matches, ...
+      #1            1.00  open       GD62WF..AFB4  DENY case — tampered evidence, ...
+      #2            1.00  released   GD62WF..AFB4  spare — reserved for the next test
+      totals: open 1.00, released 2.00
 
 Networks: `--network testnet` (default) or `--network mainnet` (public RPC
 https://mainnet.sorobanrpc.com; any other RPC via `--rpc URL`).
@@ -63,11 +110,23 @@ recognises them and offers the read-only token interface:
     python sorolens.py call CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75 symbol --network mainnet
     "USDC"
 
+## JSON outputs (for scripts)
+
+| Command | Output |
+|---|---|
+| `docs ID... --json` | `{contract_id: {"Section/name": "signature"}}` |
+| `diff A B --json` | `{"a", "b", "changes": [{"change": "added/removed/changed", "item", "a", "b"}]}` |
+| `call ID fn args...` | the decoded return value as JSON |
+| `oracle ID ASSET... --json` | `{"contract", "decimals", "max_age", "prices": [{"asset", "price", "timestamp", "age_s", "stale"}]}` |
+| `escrow ID --json` | `{"contract", "title", "engagement_id", "token", "symbol", "decimals", "milestones": [{"n", "amount", "state", "receiver", "description"}], "totals"}` |
+| `events ID` | one JSON object per line: `{"ledger", "tx", "topics", "value", "named"?}` (`named` = fields labelled from the contract's event spec, or SEP-41 for SACs); `--webhook URL` POSTs the same objects |
+
 ## Roadmap
 
 
 - Publish to PyPI (the package already installs locally with `pip install .` and gives a `sorolens` command).
-- Tests against pinned testnet fixtures, so spec decoding is checked in CI.
+- Tests: offline unit tests run anywhere; `SOROLENS_LIVE=1 python -m pytest tests` also runs live checks
+  against the mainnet USDC Stellar Asset Contract (read-only). CI: GitHub Actions runs the offline tests on every push (.github/workflows/tests.yml).
 
 Scope note: build window work (Dec 8-20) focuses on pinned-testnet integration tests and a hosted docs demo;
 everything listed under Commands already works today against testnet and mainnet.
