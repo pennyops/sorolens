@@ -282,3 +282,11 @@ def test_escrow_single_release(monkeypatch):
     m = r["milestones"][0]
     assert m["amount"] is None and m["state"] == "open" and m["receiver"] == "GRECEIVERXXXXX"
     assert r["totals"] == {"escrow_amount": 1000.0}
+
+
+def test_invalid_contract_id_is_one_line_error(capsys):
+    rc = sorolens.main(["docs", "CBADID"])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.startswith("sorolens: error: ") and "CBADID" in err
+    assert "Traceback" not in err
