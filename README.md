@@ -114,6 +114,16 @@ than N days away. A feed whose retention lapses fails quietly, so that's worth a
     BTC                  47212.318615  age 320s  expires in 50.1d  EXPIRING
     XLM                      0.123064  age 320s  expires in 50.1d  EXPIRING
 
+    python sorolens.py watch <ESCROW>... [--state FILE] [--once] [--interval 30] [--exit-on KIND] [--webhook URL] [--network N]
+
+Polls Trustless Work escrows and prints one JSON line per change: `milestone.approved`, `.released`,
+`.disputed`, `.dispute_resolved`, `.added`, `.removed`, `.status_changed`, and `escrow.completed`. The
+first run against a new `--state` file prints `escrow.baseline`, and later runs report only what changed
+since then. `--webhook` POSTs each event. `--once --exit-on disputed` exits 10 when a dispute appears, so
+cron or CI can alert on it:
+
+    sorolens watch CCY4B3Y7G3ED3FZDVTNBEIKG74NI4STDCSVMFKKM3ZH3ARIIPWNZQT4I --network mainnet --once --state esc.json --exit-on disputed || notify
+
     python sorolens.py discover [--back LEDGERS] [--limit N] [--json] [--network N]
 
 Lists Trustless Work escrows that emitted events in the last `--back` ledgers (default 115,000, about
