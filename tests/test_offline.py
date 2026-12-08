@@ -88,3 +88,197 @@ def test_events_state_resume(monkeypatch, tmp_path):
     sorolens.events("C1", "rpc", 100, False, state=str(st))
     assert calls[1]["cursor"] == "cur-1" and "start_ledger" not in calls[1]
     assert st.read_text() == "cur-2"
+
+
+def test_missing_contract_clean_error(monkeypatch, capsys):
+    from stellar_sdk.exceptions import ContractInstanceNotFoundError
+
+    def boom(cid, rpc):
+        raise ContractInstanceNotFoundError("Contract instance ledger entry was not found: CX.")
+
+    monkeypatch.setattr(sorolens, "docs", boom)
+    assert sorolens.main(["docs", "CX"]) == 2
+    assert "Check the contract ID" in capsys.readouterr().err
+
+
+def test_multiline_doc_stays_in_list_item():
+    md = "## Functions (1)\n- `f() -> ()`\n  line one\n  line two\n\n## Structs (0)"
+    h = sorolens.md_to_html(md, "t")
+    assert h.count("<ul>") == 1 and "line two" in h.split("</ul>")[0]
+
+
+def test_doc_lines():
+    assert sorolens._doc_lines(b"a\n\n b ") == ["  a", "  b"]
+    assert sorolens._doc_lines(None) == []
+
+
+def test_diff_exit_code(monkeypatch, capsys):
+    monkeypatch.setattr(sorolens, "docs", lambda cid, rpc: MD_A if cid == "A" else MD_B)
+    assert sorolens.main(["diff", "A", "B", "--exit-code"]) == 1
+    assert sorolens.main(["diff", "A", "A", "--exit-code"]) == 0
+    assert sorolens.main(["diff", "A", "B"]) == 0
+
+
+def test_diff_cross_network(monkeypatch):
+    seen = []
+    def fake(cid, rpc):
+        seen.append((cid, rpc))
+        return MD_A
+    monkeypatch.setattr(sorolens, "docs", fake)
+    assert sorolens.main(["diff", "A", "B", "--network", "testnet", "--network-b", "mainnet"]) == 0
+    assert seen == [("A", sorolens.NETWORKS["testnet"][0]), ("B", sorolens.NETWORKS["mainnet"][0])]
+
+
+def test_items_sac_without_section():
+    md = "# Contract `CX` (Stellar Asset Contract)\n\nBuilt-in token.\n- `balance(id: address)`\n- write: transfer"
+    assert sorolens._items(md) == {"Functions/balance": "balance(id: address)"}
+
+
+def test_diff_json(monkeypatch, capsys):
+    import json
+    monkeypatch.setattr(sorolens, "docs", lambda cid, rpc: MD_A if cid == "A" else MD_B)
+    assert sorolens.main(["diff", "A", "B", "--json", "--exit-code"]) == 1
+    d = json.loads(capsys.readouterr().out)
+    ch = {c["item"]: c["change"] for c in d["changes"]}
+    assert ch == {"Functions/reset": "added", "Functions/set": "changed"}
+    assert sorolens.main(["diff", "A", "A", "--json", "--exit-code"]) == 0
+
+
+def test_docs_json(monkeypatch, capsys):
+    import json
+    monkeypatch.setattr(sorolens, "docs", lambda cid, rpc: MD_A)
+    assert sorolens.main(["docs", "A", "--json"]) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert d["A"]["Functions/get"] == "get(id: u32) -> u64"
+
+
+def _fake_reflector(monkeypatch):
+    """Serve the saved Reflector oracle spec and capture the args `call` would simulate with."""
+    from stellar_sdk.sep.contract_spec import ContractSpec
+
+    spec = ContractSpec.from_xdr_bytes(open(os.path.join(os.path.dirname(__file__), "fixtures", "reflector_spec.xdr"), "rb").read())
+    seen = []
+
+    class Server:
+        def __init__(self, rpc):
+            pass
+
+        def get_contract_spec(self, cid):
+            return spec
+
+    class Client:
+        def __init__(self, *a):
+            pass
+
+        def invoke(self, fn, params, simulate=True):
+            seen.append(params)
+
+            class R:
+                def result(self):
+                    from stellar_sdk import scval
+                    return scval.to_void()
+            return R()
+
+    import stellar_sdk.contract
+    monkeypatch.setattr(sorolens, "SorobanServer", Server)
+    monkeypatch.setattr(stellar_sdk.contract, "ContractClient", Client)
+    return seen
+
+
+def test_call_union_arg_forms_offline(monkeypatch):
+    import pytest
+    seen = _fake_reflector(monkeypatch)
+    for form in ('{"Other": "BTC"}', '["Other", "BTC"]', '{"Other": ["BTC"]}'):
+        sorolens.call("CX", "rpc", "lastprice", [form], "pass")
+    xdrs = [p[0].to_xdr() for p in seen]
+    assert len(set(xdrs)) == 1  # all three forms encode the same Asset::Other(BTC)
+    from stellar_sdk import scval
+    assert scval.to_native(seen[0][0]) == ["Other", "BTC"]
+    for bad, msg in (('"Other"', "takes 1 value"), ('{"Other": ["BTC", "ETH"]}', "takes 1 value"),
+                     ('{"Nope": "x"}', "no case"), ("5", "expected")):
+        with pytest.raises(SystemExit, match=msg):
+            sorolens.call("CX", "rpc", "lastprice", [bad], "pass")
+
+
+def test_events_pages_past_empty_scan_windows(monkeypatch, capsys):
+    """Public RPCs return empty pages for event-less ledger slices; keep paging until the cursor reaches the tip."""
+    from stellar_sdk import scval
+    tip = 1000
+    ev = type("E", (), {"ledger": 950, "transaction_hash": "ab", "topic": [scval.to_symbol("tw_fund").to_xdr()],
+                        "value": scval.to_uint32(7).to_xdr()})()
+    pages = [([], 800), ([ev], 960), ([], tip)]  # empty first slice, event in the 2nd, caught up in the 3rd
+    calls = []
+
+    class FakeServer:
+        def __init__(self, rpc):
+            pass
+
+        def get_contract_spec(self, cid):
+            raise RuntimeError("no spec")
+
+        def get_latest_ledger(self):
+            return type("L", (), {"sequence": tip})()
+
+        def get_events(self, **kw):
+            evs, led = pages[len(calls)]
+            calls.append(kw)
+            return type("R", (), {"events": evs, "cursor": "%019d-4294967295" % ((led << 32) | 0xFFFFFFFF),
+                                  "latest_ledger": tip})()
+
+    monkeypatch.setattr(sorolens, "SorobanServer", FakeServer)
+    sorolens.events("C1", "rpc", 500, False)
+    assert len(calls) == 3
+    assert '"tw_fund"' in capsys.readouterr().out
+
+
+def test_cursor_ledger():
+    assert sorolens._cursor_ledger("0282179871038242815-4294967295") == 282179871038242815 >> 32
+    assert sorolens._cursor_ledger(None) is None and sorolens._cursor_ledger("x") is None
+
+
+def test_oracle_age_and_stale(monkeypatch):
+    import sorolens as sl
+    fake = {"decimals": 14, "lastprice": {"price": "4357939691244356990", "timestamp": 1000}}
+    monkeypatch.setattr(sl, "call", lambda cid, rpc, fn, args, pp: fake[fn] if fn == "decimals" or args != ['{"Other":"NONE"}'] else None)
+    r = sl.oracle("C", "rpc", "pp", ["BTC", "NONE"], max_age=600, now=1300)
+    btc, none = r["prices"]
+    assert r["decimals"] == 14 and abs(btc["price"] - 43579.39691244357) < 1e-6
+    assert btc["age_s"] == 300 and btc["stale"] is False
+    assert none["price"] is None and none["stale"] is True
+    assert sl.oracle("C", "rpc", "pp", ["BTC"], max_age=100, now=1300)["prices"][0]["stale"] is True
+
+
+def test_escrow_board(monkeypatch):
+    import sorolens as sl
+    esc = {"title": "T", "engagement_id": "E", "trustline": {"address": "CTOK"}, "milestones": [
+        {"amount": 10000000, "receiver": "GAAAAAAAAAAA", "description": "a", "flags": {"approved": True, "released": True, "disputed": False, "resolved": False}},
+        {"amount": 25000000, "receiver": "GBBBBBBBBBBB", "description": "b", "flags": {"approved": False, "released": False, "disputed": False, "resolved": False}},
+        {"amount": 5000000, "receiver": "GCCCCCCCCCCC", "description": "c", "flags": {"approved": True, "released": False, "disputed": True, "resolved": False}}]}
+    monkeypatch.setattr(sl, "call", lambda cid, rpc, fn, args, pp: {"get_escrow": esc, "decimals": 7, "symbol": "USDC"}[fn])
+    r = sl.escrow("C", "rpc", "pp")
+    assert [m["state"] for m in r["milestones"]] == ["released", "open", "DISPUTED"]
+    assert r["totals"] == {"released": 1.0, "open": 2.5, "DISPUTED": 0.5} and r["symbol"] == "USDC"
+
+
+def test_escrow_oracle_cli(monkeypatch, capsys):
+    import sorolens as sl
+    esc = {"title": "T", "engagement_id": "E", "trustline": {"address": "CTOK"}, "milestones": [
+        {"amount": 20000000, "receiver": "GAAAAAAAAAAA", "description": "a", "flags": {"approved": False, "released": False, "disputed": False, "resolved": False}}]}
+    vals = {"get_escrow": esc, "symbol": "EURC", "base": ["Other", "USD"],
+            "lastprice": {"price": str(108 * 10 ** 12), "timestamp": 1}}
+    monkeypatch.setattr(sl, "call", lambda cid, rpc, fn, args, pp: (14 if cid == "CFEED" else 7) if fn == "decimals" else vals[fn])
+    assert sl._main(["escrow", "CESC", "--oracle", "CFEED", "--oracle-network", "mainnet"]) == 0
+    out = capsys.readouterr().out
+    assert "(~2.16 USD)" in out and "open" in out
+
+
+def test_escrow_single_release(monkeypatch):
+    import sorolens as sl
+    esc = {"title": "S", "engagement_id": "E", "amount": 10000000000, "trustline": {"address": "CTOK"},
+           "roles": {"receiver": "GRECEIVERXXXXX"},
+           "milestones": [{"description": "a", "status": "pending", "approved": False}]}
+    monkeypatch.setattr(sl, "call", lambda cid, rpc, fn, args, pp: {"get_escrow": esc, "decimals": 7, "symbol": "USDC"}[fn])
+    r = sl.escrow("C", "rpc", "pp")
+    m = r["milestones"][0]
+    assert m["amount"] is None and m["state"] == "open" and m["receiver"] == "GRECEIVERXXXXX"
+    assert r["totals"] == {"escrow_amount": 1000.0}
