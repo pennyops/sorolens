@@ -359,6 +359,21 @@ def test_discover_keeps_paging_past_empty_page():
     assert [r["contract"] for r in sl.discover("rpc", back=500, q=q)] == ["CA"]
 
 
+def test_single_release_escrow_flags_apply_to_milestones():
+    # single-release escrows keep released/disputed on the escrow, not on each milestone
+    import sorolens as sl
+    e = {"amount": 105600000, "title": "t", "flags": {"disputed": False, "released": True, "resolved": False},
+         "milestones": [{"approved": True, "description": "d", "status": "completed"}], "roles": {"receiver": "G"}}
+    orig = sl.call
+    sl.call = lambda *a, **k: e
+    try:
+        b = sl.escrow("C", "rpc", "pp")
+    finally:
+        sl.call = orig
+    assert b["milestones"][0]["state"] == "released"
+    assert b["totals"]["escrow_amount"] == 10.56
+
+
 def test_escrow_changes():
     import sorolens as sl
     b = lambda *st: {"contract": "C", "milestones": [{"n": i, "state": x} for i, x in enumerate(st)]}
