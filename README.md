@@ -94,6 +94,18 @@ than N days away. A feed whose retention lapses fails quietly, so that's worth a
     BTC                  47212.318615  age 320s  expires in 50.1d  EXPIRING
     XLM                      0.123064  age 320s  expires in 50.1d  EXPIRING
 
+    python sorolens.py discover [--back LEDGERS] [--limit N] [--json] [--network N]
+
+Lists Trustless Work escrows that emitted events in the last `--back` ledgers (default 115,000, about
+the RPC's ~7-day event retention), newest first, with event counts by kind. It pages through
+`getEvents` with the 12 `tw_*` event names, split across filters because RPC allows 5 topics each.
+Use it to find an escrow ID to pass to `escrow`:
+
+    python sorolens.py discover --network mainnet --limit 3
+    CAVAQJVTS2ELOTAFIFFWTBSY7GZTCDFHOKX7K2XKAMYJJZ7XMY7SY7HN    5 events  last ledger 65787676  (fund 1, init 1, ms_approve 1, ms_change 1, release 1)
+    CCY4B3Y7G3ED3FZDVTNBEIKG74NI4STDCSVMFKKM3ZH3ARIIPWNZQT4I    6 events  last ledger 65784418  (dispute 1, ms_approve 1, ms_change 1, release 1, update 1, withdraw 1)
+    CDVBZZLBY26EZNX6I2PQNOSJSZQZ3WMGW4TYTV7OLCICY3NRP5CR5O5Y    5 events  last ledger 65771789  (fund 1, init 1, ms_approve 1, ms_change 1, release 1)
+
     python sorolens.py escrow <TRUSTLESS WORK ESCROW CONTRACT> [--json] [--network N]
 
 Terminal status board for a Trustless Work escrow (`get_escrow`); for a web view use Trustless Work's own
