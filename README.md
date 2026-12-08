@@ -127,6 +127,8 @@ cron or CI can alert on it:
 For alerts without a server, [examples/watch-escrow.yml](examples/watch-escrow.yml) is a GitHub Actions
 workflow that runs `watch --once` every 15 minutes, keeps the state file in the Actions cache, and fails
 the run (so GitHub emails you) when a milestone is disputed. Set a repo variable `ESCROWS` to your escrow IDs.
+It runs live in [pennyops/sorolens-watch-demo](https://github.com/pennyops/sorolens-watch-demo/actions) against a mainnet escrow
+(hourly; the first run records a baseline, later runs restore the state from the cache and print only changes).
 
     python sorolens.py discover [--back LEDGERS] [--limit N] [--json] [--network N]
 
