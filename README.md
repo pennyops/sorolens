@@ -176,7 +176,7 @@ recognises them and offers the read-only token interface:
 | `diff A B --json` | `{"a", "b", "changes": [{"change": "added/removed/changed", "item", "a", "b"}]}` |
 | `call ID fn args...` | the decoded return value as JSON |
 | `oracle ID ASSET... --json` | `{"contract", "decimals", "max_age", "min_ttl_days", "prices": [{"asset", "price", "timestamp", "age_s", "stale", "expires", "ttl_days", "expiring"}]}` |
-| `escrow ID --json` | `{"contract", "title", "engagement_id", "token", "symbol", "decimals", "milestones": [{"n", "amount", "state", "receiver", "description"}], "totals"}` |
+| `escrow ID --json` | `{"contract", "title", "engagement_id", "token", "symbol", "decimals", "milestones": [{"n", "amount", "state", "receiver", "description"}], "totals"}` (`totals` maps state to amount; single-release escrows add `escrow_amount`) |
 | `events ID` | one JSON object per line: `{"ledger", "tx", "topics", "value", "named"?}` (`named` = fields labelled from the contract's event spec, or SEP-41 for SACs); `--webhook URL` POSTs the same objects |
 
 ## Roadmap
