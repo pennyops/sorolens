@@ -10,6 +10,26 @@ or from a clone:
 
     python -m venv .venv && .venv/bin/pip install .
 
+## 60-second tour (real mainnet output, Dec 8 2026)
+
+Find escrows with recent activity, open one, and check the price feed you'd value it with:
+
+    $ sorolens discover --network mainnet --limit 2
+    CAVAQJVTS2ELOTAFIFFWTBSY7GZTCDFHOKX7K2XKAMYJJZ7XMY7SY7HN    5 events  last ledger 65787676  (fund 1, init 1, ms_approve 1, ms_change 1, release 1)
+    CCY4B3Y7G3ED3FZDVTNBEIKG74NI4STDCSVMFKKM3ZH3ARIIPWNZQT4I    6 events  last ledger 65784418  (dispute 1, ms_approve 1, ms_change 1, release 1, update 1, withdraw 1)
+
+    $ sorolens escrow CCY4B3Y7G3ED3FZDVTNBEIKG74NI4STDCSVMFKKM3ZH3ARIIPWNZQT4I --network mainnet
+    Stellar Builder Day İzmir: share your day on X  (stellar-builder-day-izmir-share-your-day-ywtztt)  token USDC
+      #0            0.00  DISPUTED   GBZUBT..NTFN  campaign close · stellar-builder-day-izmir-share-your-day-yw
+      #1           10.00  released   GC5NWN..IQN5  si68js6y https://x.com/emresensoy/status/2125953344589967485
+      totals: DISPUTED 0.00, released 10.00
+
+    $ sorolens oracle CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN BTC XLM --network mainnet --min-ttl-days 60
+    BTC                  47212.318615  age 320s  expires in 50.1d  EXPIRING
+    XLM                      0.123064  age 320s  expires in 50.1d  EXPIRING
+
+Everything is read-only: sorolens never signs or submits a transaction.
+
 ## Commands
 
     python sorolens.py docs <CONTRACT_ID> [--rpc URL]
